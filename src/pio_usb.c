@@ -124,7 +124,7 @@ void __no_inline_not_in_flash_func(pio_usb_bus_send_token)(pio_port_t *pp,
   packet[3] = (crc << 3) | ((dat >> 8) & 0x1f);
 
   uint8_t packet_encoded[sizeof(packet) * 2 * 7 / 6 + 2];
-  uint8_t encoded_len = pio_usb_ll_encode_tx_data(packet, sizeof(packet), packet_encoded);
+  uint16_t encoded_len = pio_usb_ll_encode_tx_data(packet, sizeof(packet), packet_encoded);
 
   pio_usb_bus_usb_transfer(pp, packet_encoded, encoded_len);
 }
@@ -247,6 +247,12 @@ int __no_inline_not_in_flash_func(pio_usb_bus_receive_packet_and_handshake)(
         }
       } else if (handshake == USB_PID_NAK) {
         pio_usb_bus_usb_transfer(pp, nak_encoded, 5);
+      } else if (handshake == USB_PID_STALL) {
+        pio_usb_bus_usb_transfer(pp, stall_encoded, 5);
+      } else if (handshake == PIO_USB_HANDSHAKE_NONE) {
+        if (idx >= 4 && crc_match) {
+          return idx - 4;
+        }
       } else {
         pio_usb_bus_usb_transfer(pp, stall_encoded, 5);
       }
@@ -456,7 +462,7 @@ void __no_inline_not_in_flash_func(pio_usb_ll_configure_endpoint)(
 }
 
 // Encode transfer data to 2bit sequence represents TX PIO instruction address
-uint8_t __no_inline_not_in_flash_func(pio_usb_ll_encode_tx_data)(
+uint16_t __no_inline_not_in_flash_func(pio_usb_ll_encode_tx_data)(
     uint8_t const *buffer, uint8_t buffer_len, uint8_t *encoded_data) {
   uint16_t bit_idx = 0;
   int current_state = 1;
@@ -464,7 +470,7 @@ uint8_t __no_inline_not_in_flash_func(pio_usb_ll_encode_tx_data)(
   for (int idx = 0; idx < buffer_len; idx++) {
     uint8_t data_byte = buffer[idx];
     for (int b = 0; b < 8; b++) {
-      uint8_t byte_idx = bit_idx >> 2;
+      uint16_t byte_idx = bit_idx >> 2;
       encoded_data[byte_idx] <<= 2;
       if (data_byte & (1 << b)) {
         if (current_state) {
@@ -503,7 +509,7 @@ uint8_t __no_inline_not_in_flash_func(pio_usb_ll_encode_tx_data)(
     }
   }
 
-  uint8_t byte_idx = bit_idx >> 2;
+  uint16_t byte_idx = bit_idx >> 2;
   encoded_data[byte_idx] <<= 2;
   encoded_data[byte_idx] |= PIO_USB_TX_ENCODED_DATA_SE0;
   bit_idx++;
@@ -570,7 +576,10 @@ bool __no_inline_not_in_flash_func(pio_usb_ll_transfer_continue)(
     endpoint_t *ep, uint16_t xferred_bytes) {
   ep->app_buf += xferred_bytes;
   ep->actual_len += xferred_bytes;
-  ep->data_id ^= 1;
+
+  if ((ep->attr & 0x03) != EP_ATTR_ISOCHRONOUS) {
+    ep->data_id ^= 1;
+  }
 
   if ((xferred_bytes < ep->size) || (ep->actual_len >= ep->total_len)) {
     // complete if all bytes transferred or short packet

@@ -86,7 +86,7 @@ typedef struct {
   bool need_pre;
   bool low_speed;
 
-  uint8_t usb_rx_buffer[128];
+  uint8_t usb_rx_buffer[PIO_USB_EP_SIZE + 4];
 } pio_port_t;
 
 //--------------------------------------------------------------------+
@@ -131,6 +131,7 @@ void pio_usb_bus_init(pio_port_t *pp, const pio_usb_configuration_t *c,
                       root_port_t *root);
 
 void pio_usb_bus_prepare_receive(const pio_port_t *pp);
+#define PIO_USB_HANDSHAKE_NONE 0
 int pio_usb_bus_receive_packet_and_handshake(pio_port_t *pp, uint8_t handshake);
 void pio_usb_bus_usb_transfer(pio_port_t *pp, uint8_t *data,
                               uint16_t len);
@@ -195,8 +196,8 @@ enum {
   PIO_USB_TX_ENCODED_DATA_COMP = 2,
   PIO_USB_TX_ENCODED_DATA_J = 3,
 };
-uint8_t pio_usb_ll_encode_tx_data(uint8_t const *buffer, uint8_t buffer_len,
-                                  uint8_t *encoded_data);
+uint16_t pio_usb_ll_encode_tx_data(uint8_t const *buffer, uint8_t buffer_len,
+                                   uint8_t *encoded_data);
 
 //--------------------------------------------------------------------
 // Host Controller functions

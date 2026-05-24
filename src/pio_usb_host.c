@@ -34,7 +34,7 @@ static volatile bool start_timer_flag;
 static __unused uint32_t int_stat;
 static uint8_t sof_packet[4] = {USB_SYNC, USB_PID_SOF, 0x00, 0x10};
 static uint8_t sof_packet_encoded[4 * 2 * 7 / 6 + 2];
-static uint8_t sof_packet_encoded_len;
+static uint16_t sof_packet_encoded_len;
 static uint8_t keepalive_encoded[1];
 
 static bool sof_timer(repeating_timer_t *_rt);
@@ -290,7 +290,8 @@ void __not_in_flash_func(pio_usb_host_frame)(void) {
          ep_pool_idx++) {
       endpoint_t *ep = PIO_USB_ENDPOINT(ep_pool_idx);
       if ((ep->root_idx == root_idx) && ep->size) {
-        bool const is_periodic = ((ep->attr & 0x03) == EP_ATTR_INTERRUPT);
+        bool const is_periodic = ((ep->attr & 0x03) == EP_ATTR_INTERRUPT) ||
+                                 ((ep->attr & 0x03) == EP_ATTR_ISOCHRONOUS);
 
         if (is_periodic && (ep->interval_counter > 0)) {
           ep->interval_counter--;
@@ -537,17 +538,19 @@ bool pio_usb_host_endpoint_abort_transfer(uint8_t root_idx, uint8_t device_addre
 static int __no_inline_not_in_flash_func(usb_in_transaction)(pio_port_t *pp,
                                                              endpoint_t *ep) {
   int res = 0;
+  bool const is_iso = (ep->attr & 0x03) == EP_ATTR_ISOCHRONOUS;
   uint8_t expect_pid = (ep->data_id == 1) ? USB_PID_DATA1 : USB_PID_DATA0;
+  uint8_t handshake = is_iso ? PIO_USB_HANDSHAKE_NONE : USB_PID_ACK;
 
   pio_usb_bus_prepare_receive(pp);
   pio_usb_bus_send_token(pp, USB_PID_IN, ep->dev_addr, ep->ep_num);
   pio_usb_bus_start_receive(pp);
 
-  int receive_len = pio_usb_bus_receive_packet_and_handshake(pp, USB_PID_ACK);
+  int receive_len = pio_usb_bus_receive_packet_and_handshake(pp, handshake);
   uint8_t const receive_pid = pp->usb_rx_buffer[1];
 
   if (receive_len >= 0) {
-    if (receive_pid == expect_pid) {
+    if (is_iso || receive_pid == expect_pid) {
       memcpy(ep->app_buf, &pp->usb_rx_buffer[2], receive_len);
       pio_usb_ll_transfer_continue(ep, receive_len);
     } else {
@@ -563,7 +566,9 @@ static int __no_inline_not_in_flash_func(usb_in_transaction)(pio_port_t *pp,
       res = -2;
     }
 
-    if (++ep->failed_count >= TRANSACTION_MAX_RETRY) {
+    if (is_iso) {
+      pio_usb_ll_transfer_complete(ep, PIO_USB_INTS_ENDPOINT_ERROR_BITS);
+    } else if (++ep->failed_count >= TRANSACTION_MAX_RETRY) {
       pio_usb_ll_transfer_complete(ep, PIO_USB_INTS_ENDPOINT_ERROR_BITS); // failed after 3 consecutive retries
     }
   }
@@ -582,6 +587,7 @@ static int __no_inline_not_in_flash_func(usb_in_transaction)(pio_port_t *pp,
 static int __no_inline_not_in_flash_func(usb_out_transaction)(pio_port_t *pp,
                                                               endpoint_t *ep) {
   int res = 0;
+  bool const is_iso = (ep->attr & 0x03) == EP_ATTR_ISOCHRONOUS;
 
   uint16_t const xact_len = pio_usb_ll_get_transaction_len(ep);
 
@@ -589,23 +595,28 @@ static int __no_inline_not_in_flash_func(usb_out_transaction)(pio_port_t *pp,
   pio_usb_bus_send_token(pp, USB_PID_OUT, ep->dev_addr, ep->ep_num);
 
   pio_usb_bus_usb_transfer(pp, ep->buffer, ep->encoded_data_len);
-  pio_usb_bus_start_receive(pp);
 
-  pio_usb_bus_wait_handshake(pp);
-  pio_sm_set_enabled(pp->pio_usb_rx, pp->sm_rx, false);
-
-  uint8_t const receive_token = pp->usb_rx_buffer[1];
-
-  if (receive_token == USB_PID_ACK) {
+  if (is_iso) {
     pio_usb_ll_transfer_continue(ep, xact_len);
-  } else if (receive_token == USB_PID_NAK) {
-    // NAK try again next frame
-  } else if (receive_token == USB_PID_STALL) {
-    pio_usb_ll_transfer_complete(ep, PIO_USB_INTS_ENDPOINT_STALLED_BITS);
   } else {
-    res = -1;
-    if (++ep->failed_count >= TRANSACTION_MAX_RETRY) {
-      pio_usb_ll_transfer_complete(ep, PIO_USB_INTS_ENDPOINT_ERROR_BITS);
+    pio_usb_bus_start_receive(pp);
+
+    pio_usb_bus_wait_handshake(pp);
+    pio_sm_set_enabled(pp->pio_usb_rx, pp->sm_rx, false);
+
+    uint8_t const receive_token = pp->usb_rx_buffer[1];
+
+    if (receive_token == USB_PID_ACK) {
+      pio_usb_ll_transfer_continue(ep, xact_len);
+    } else if (receive_token == USB_PID_NAK) {
+      // NAK try again next frame
+    } else if (receive_token == USB_PID_STALL) {
+      pio_usb_ll_transfer_complete(ep, PIO_USB_INTS_ENDPOINT_STALLED_BITS);
+    } else {
+      res = -1;
+      if (++ep->failed_count >= TRANSACTION_MAX_RETRY) {
+        pio_usb_ll_transfer_complete(ep, PIO_USB_INTS_ENDPOINT_ERROR_BITS);
+      }
     }
   }
 
